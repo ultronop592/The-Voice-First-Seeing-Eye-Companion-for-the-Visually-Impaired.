@@ -103,8 +103,9 @@ def parse_gemini_json_response(raw_text: str) -> dict:
 async def get_transcript(audio_file: UploadFile) -> str:
     """
     Makes an HTTP POST request to the Wispr Flow API for Speech-to-Text.
-    If the API fails, credentials are missing, or an error occurs,
-    gracefully fallbacks to: 'Drishti, what is in front of me?'
+    Payload: Multipart audio file.
+    Headers: Bearer token auth via WISPR_API_KEY.
+    Fallback: Gracefully returns 'Drishti, what is in front of me?' on any failure or missing key.
     """
     FALLBACK_TRANSCRIPT = "Drishti, what is in front of me?"
     
