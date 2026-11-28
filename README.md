@@ -1,8 +1,11 @@
-# 👁️ Drishti - Voice-First AI Navigation Assistant for the Blind
+# 👁️ Drishti — Voice-First Scene Description Assistant for India
 
-> **"Drishti"** (Sanskrit for *Sight*) is a mobile-first, voice-and-haptic Progressive Web App (PWA) designed to act as a digital guide dog / seeing-eye wand for visually impaired individuals. It uses a single full-screen tactile push-to-talk surface, captures voice audio and rear-camera snapshot, transcribes speech via **Wispr Flow**, analyzes the visual environment with **Google Gemini 1.5 Flash**, and responds with synthetic speech and haptic vibration warnings.
+> **"Drishti"** (Sanskrit for *Sight*) is a mobile-first, voice-and-haptic Progressive Web App (PWA) for blind and low-vision users in India. Hold anywhere on the screen, ask a question in **Hindi, Hinglish, or English**, and release to capture one camera photo. **Google Gemini** (`gemini-3.5-flash-lite`) understands both your speech and the photo in a single request and responds in Hindi or English via voice and haptic alerts.
 
-Built for the **Scaler x Wispr Flow Voice Hackathon**.
+> **Important Safety & Privacy Notice:**
+> - **Not a Mobility Aid Replacement:** Drishti is a scene description assistant and **does not replace a white cane, guide dog, or other mobility aid**. It never claims a path is safe.
+> - **External Data Processing:** Audio recordings and camera photos are sent to **Google (Gemini Developer API)** for processing.
+> - **How Wispr Flow Was Used:** Wispr Flow was used for voice dictation during development of this project; Google Gemini handles all in-app speech and image understanding.
 
 ---
 
@@ -10,134 +13,85 @@ Built for the **Scaler x Wispr Flow Voice Hackathon**.
 
 ```
 scaler-hackathon/
+├── docker-compose.yml       # Single-command startup ("docker compose up")
+├── .env.example             # Optional root env template for Docker Compose
 ├── backend/
-│   ├── main.py              # FastAPI server (CORS, Wispr Flow STT, Gemini 1.5 Flash Vision)
-│   ├── test_backend.py      # Automated backend endpoint & pipeline test suite
-│   ├── requirements.txt     # Python backend dependencies
-│   ├── .env.example         # Template for WISPR_API_KEY & GEMINI_API_KEY
-│   └── .env                 # Local environment file
+│   ├── Dockerfile           # python:3.12-slim non-root FastAPI container
+│   ├── main.py              # FastAPI server (Google GenAI SDK + structured JSON)
+│   ├── test_backend.py      # Mocked unit tests (success, unclear audio, timeout, invalid JSON, missing key)
+│   ├── verify_e2e.py        # Pipeline verification script
+│   ├── requirements.txt     # Python dependencies (google-genai, fastapi, pillow, etc.)
+│   └── .env.example         # Backend environment template
 ├── frontend/
+│   ├── Dockerfile           # Multi-stage Node 20 -> Nginx 1.27 container
+│   ├── nginx.conf           # SPA routing & /api reverse proxy to backend:8000
 │   ├── src/
-│   │   ├── App.jsx          # Mobile tactile PWA interface (MediaRecorder, Web APIs, Haptics)
-│   │   ├── index.css        # Minimalist, accessible, premium dark/slate styling
-│   │   └── main.jsx         # React DOM & Service Worker registration
-│   ├── public/
-│   │   ├── manifest.json    # PWA web manifest
-│   │   ├── sw.js            # PWA Service Worker for mobile caching & installation
-│   │   ├── icon-192.png     # 192x192 app icon
-│   │   └── icon-512.png     # 512x512 app icon
-│   ├── index.html           # Viewport & mobile meta tags
-│   ├── vite.config.js       # Vite bundler & reverse proxy config (/api -> :8000)
-│   └── package.json         # React 18, Vite, Lucide React
-├── mvp.md                   # PRD specification
-└── README.md                # Project documentation & run guide
+│   │   ├── utils/audioWav.js # Browser 16 kHz mono PCM WAV encoder
+│   │   ├── App.jsx           # Tactile PWA UI (MediaRecorder, camera snapshot, speechSynthesis, haptics)
+│   │   ├── index.css         # Minimalist high-contrast styling
+│   │   └── main.jsx          # React entry & Service Worker registration
+│   └── public/              # PWA manifest, service worker, icons
+└── README.md
 ```
-
----
-
-## ⚡ Key Non-Negotiable Features
-
-| Feature | Implementation |
-|---|---|
-| **Full-Screen Tactile Surface** | Whole screen behaves as a single tactile button (`onTouchStart` / `onTouchEnd` on mobile, `onMouseDown` / `onMouseUp` on desktop). |
-| **Push-to-Talk Haptics** | `onTouchStart` triggers a **50ms** vibration (`navigator.vibrate(50)`), starts microphone `MediaRecorder`, and powers up the rear camera. |
-| **Snap & Release** | `onTouchEnd` triggers a **double vibration** (`navigator.vibrate([50, 50, 50])`), grabs a snapshot JPEG frame onto a hidden `<canvas>`, and packages audio + image into `FormData`. |
-| **Wispr Flow STT** | Streams audio to Wispr Flow API with automatic fallback to `"Drishti, what is in front of me?"` if keys or connection are unavailable. |
-| **Gemini 1.5 Flash Vision** | Multimodal analysis using Google Gemini 1.5 Flash with prompt returning raw JSON: `{"speech": "max 15 words", "warning": boolean}`. |
-| **Voice Output & Danger Alert** | Speaks the result using browser-native `window.speechSynthesis`. If `warning === true`, triggers an aggressive haptic alert (`navigator.vibrate([200, 100, 200])`). |
-| **Clean, Premium UI** | Minimalist slate/dark theme, crisp high-readability typography, zero gimmicky neon glows or floating buttons. |
 
 ---
 
 ## 🚀 Quick Start Guide
 
-### 1. Prerequisites
-- **Python 3.10+** (tested on Python 3.14)
-- **Node.js 18+** and **npm**
+### Option 1: Docker Compose (Recommended — Zero Local Setup)
+
+`docker compose up` works from a fresh clone **even without a `.env` file or API keys** (missing keys return an explicit error message rather than crashing or faking results).
+
+1. *(Optional)* Copy `.env.example` to `.env` at the repository root and add your Gemini API key:
+   ```bash
+   cp .env.example .env
+   ```
+   Variables:
+   - `GEMINI_API_KEY`: Google Gemini API key (backend-only)
+   - `GEMINI_MODEL`: Defaults to `gemini-3.5-flash-lite`
+   - `GEMINI_TIMEOUT_SECONDS`: Defaults to `20`
+   - `DEMO_MODE`: `false` by default (set to `true` only for clearly labeled offline UI demos)
+
+2. Build and start:
+   ```bash
+   docker compose up
+   ```
+   - **App URL:** `http://localhost:5173`
+   - **Health Check (via Nginx `/api` proxy):** `http://localhost:5173/api/health`
+
+3. Stop:
+   ```bash
+   docker compose down
+   ```
 
 ---
 
-### 2. Backend Setup (`/backend`)
+### Option 2: Manual Local Setup
 
-1. Open a terminal and navigate to the backend folder:
-   ```bash
-   cd backend
-   ```
+#### Backend (`/backend`)
+```bash
+cd backend
+venv\Scripts\activate      # Windows (or: source venv/bin/activate on macOS/Linux)
+pip install -r requirements.txt
+python test_backend.py     # Run mocked unit tests
+uvicorn main:app --host 0.0.0.0 --port 8000
+```
 
-2. (Optional but recommended) Create a virtual environment:
-   ```bash
-   python -m venv venv
-   # On Windows:
-   venv\Scripts\activate
-   # On macOS/Linux:
-   source venv/bin/activate
-   ```
-
-3. Install backend dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. Configure your API keys in `backend/.env`:
-   ```bash
-   # Copy example template
-   copy .env.example .env
-   ```
-   Open `backend/.env` and add:
-   ```env
-   WISPR_API_KEY=your_wispr_flow_api_key_here
-   GEMINI_API_KEY=your_gemini_api_key_here
-   WISPR_API_URL=https://api.wisprflow.ai/v1/transcribe
-   ```
-   > **Note:** If you don't have keys yet, the backend includes an intelligent fallback mechanism so the app can be fully tested and demonstrated offline or during dry runs without crashing.
-
-5. Run the automated backend tests:
-   ```bash
-   python test_backend.py
-   ```
-
-6. Start the FastAPI server:
-   ```bash
-   uvicorn main:app --host 0.0.0.0 --port 8000 --reload
-   ```
-   The backend will be live at: `http://localhost:8000` (API documentation at `http://localhost:8000/docs`).
+#### Frontend (`/frontend`)
+```bash
+cd frontend
+npm install
+npm run dev
+```
 
 ---
 
-### 3. Frontend Setup (`/frontend`)
+## 📱 Testing on a Phone (HTTPS Required)
 
-1. In a separate terminal, navigate to the frontend folder:
-   ```bash
-   cd frontend
-   ```
+Mobile browsers block camera/microphone access (`getUserMedia`) and Service Workers on plain `http://<LOCAL_IP>:5173` URLs. Use HTTPS via a deployment or a secure tunnel:
 
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-
-3. Start the Vite development server:
-   ```bash
-   npm run dev
-   ```
-   The frontend will be live at: `http://localhost:5173`.
-
----
-
-## 📱 Testing on Mobile (The Live Hackathon Demo)
-
-For the blindfolded stage demonstration, connect your phone to the same Wi-Fi network as your computer:
-
-1. Find your computer's local network IP:
-   - On Windows: Run `ipconfig` (look for `IPv4 Address`, e.g. `192.168.1.45`).
-   - On Mac/Linux: Run `ifconfig` or `ip a`.
-2. Open your mobile browser (Chrome on Android or Safari on iOS) and navigate to:
-   ```
-   http://<YOUR_COMPUTER_IP>:5173
-   ```
-3. Tap **"Grant Camera & Mic Access"** when prompted.
-4. **Demonstration Flow**:
-   - Hold your thumb anywhere on the screen (phone vibrates once: 50ms).
-   - Ask: *"What is in front of me?"* or *"Drishti, aage kya hai?"*
-   - Lift your thumb (phone vibrates twice).
-   - Drishti captures the camera frame, transcribes your voice, analyzes obstacles, speaks the answer aloud, and aggressively vibrates if there's an obstacle in your path!
+```bash
+npx cloudflared tunnel --url http://localhost:5173
+# or: ngrok http 5173
+```
+Open the `https://...` URL on your phone, grant camera & microphone permissions, hold anywhere on the screen, speak in Hindi or English, and release.
