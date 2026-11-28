@@ -1,39 +1,52 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Volume2, 
-  AlertTriangle, 
-  CheckCircle2, 
-  Camera, 
-  Mic, 
-  ShieldAlert, 
-  Eye, 
-  RefreshCw 
+import {
+  Volume2,
+  AlertTriangle,
+  Eye,
+  Camera,
+  Mic,
+  ShieldAlert,
+  RefreshCw,
+  XCircle,
+  Info
 } from 'lucide-react';
+import { convertBlobTo16kHzWav } from './utils/audioWav';
+
+const CLIENT_ERROR_SPEECH = {
+  en: "I can't process this right now.",
+  hi: "मैं अभी इसे प्रोसेस नहीं कर सकता।",
+};
+
+const CLIENT_UNCLEAR_SPEECH = {
+  en: "I couldn't hear you clearly. Please try again.",
+  hi: "मुझे आपकी आवाज़ साफ़ नहीं सुनाई दी। कृपया फिर से बोलें।",
+};
 
 export default function App() {
-  // Application states
   const [isListening, setIsListening] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [hasPermission, setHasPermission] = useState(false);
   const [permissionError, setPermissionError] = useState(null);
   const [showPreview, setShowPreview] = useState(false);
-  
-  // Drishti response & feedback state
+  const [preferredLang, setPreferredLang] = useState('en');
+
   const [assistantResponse, setAssistantResponse] = useState({
-    speech: "Welcome to Drishti. Press and hold anywhere on the screen, speak your query, then release.",
-    warning: false,
-    transcript: ""
+    speech: "Welcome to Drishti. Press and hold anywhere on the screen, speak your question, then release.",
+    status: "idle", // 'idle' | 'described' | 'warning' | 'unclear' | 'error'
+    language: "en",
+    transcript: "",
+    demoMode: false
   });
 
-  // Media references
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const mediaStreamRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
   const isInteractingRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef(null);
 
-  // Safe Haptic Vibration Helper
   const triggerHaptic = (pattern) => {
     try {
       if (typeof window !== 'undefined' && 'vibrate' in navigator) {
@@ -44,12 +57,12 @@ export default function App() {
     }
   };
 
-  // Safe Speech Synthesis Helper
-  const speakText = (text) => {
+  const speakText = (text, lang = preferredLang) => {
     try {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel(); // Cancel any ongoing speech
+        window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = lang === 'hi' ? 'hi-IN' : 'en-IN';
         utterance.rate = 1.0;
         utterance.pitch = 1.0;
         window.speechSynthesis.speak(utterance);
@@ -59,14 +72,19 @@ export default function App() {
     }
   };
 
-  // Initialize Camera & Microphone streams
   const initPermissionsAndMedia = async () => {
     setPermissionError(null);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setPermissionError(
+        "Camera and microphone access require a secure HTTPS connection (or localhost)."
+      );
+      setHasPermission(false);
+      return;
+    }
+
     try {
-      // 1. Request Audio stream
       const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      
-      // 2. Request Camera stream (prefer rear environment camera for blind navigation)
+
       let videoStream = null;
       try {
         videoStream = await navigator.mediaDevices.getUserMedia({
@@ -77,11 +95,9 @@ export default function App() {
           }
         });
       } catch (camErr) {
-        console.warn("Could not get environment camera, falling back to default video:", camErr);
         videoStream = await navigator.mediaDevices.getUserMedia({ video: true });
       }
 
-      // Combine streams
       const combinedTracks = [
         ...videoStream.getVideoTracks(),
         ...audioStream.getAudioTracks()
@@ -91,43 +107,40 @@ export default function App() {
 
       if (videoRef.current) {
         videoRef.current.srcObject = combinedStream;
-        videoRef.current.play().catch(e => console.log("Video auto-play suppressed:", e));
+        videoRef.current.play().catch(() => {});
       }
 
       setHasPermission(true);
-      speakText("Drishti is active and ready. Hold the screen and speak.");
+      speakText("Drishti is ready. Hold the screen and speak.", preferredLang);
     } catch (err) {
-      console.error("Permission or media init error:", err);
       setPermissionError(
-        "Camera and Microphone permissions are required for Drishti. Please grant access in your browser settings."
+        "Camera and Microphone permissions are required for Drishti. Ensure you are on HTTPS and grant access in browser settings."
       );
       setHasPermission(false);
     }
   };
 
-  // Start Media on mount or user trigger
   useEffect(() => {
     initPermissionsAndMedia();
-
     return () => {
-      // Cleanup streams on unmount
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach(track => track.stop());
       }
     };
   }, []);
 
-  // Capture Single Base64 JPEG Frame from Camera
   const captureFrame = () => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
-    if (!video || !canvas || video.readyState < 2) {
-      // Fallback empty frame if video is not ready
-      return "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/";
+    if (!video || !canvas || video.readyState < 2 || video.videoWidth === 0) {
+      return null;
     }
 
-    const width = video.videoWidth || 640;
-    const height = video.videoHeight || 480;
+    const width = video.videoWidth;
+    const height = video.videoHeight;
     canvas.width = width;
     canvas.height = height;
 
@@ -136,9 +149,7 @@ export default function App() {
     return canvas.toDataURL('image/jpeg', 0.85);
   };
 
-  // Start Interaction (Hold Screen)
   const handleTouchStart = (e) => {
-    // Prevent default scrolling / gesture behavior
     if (e.cancelable) e.preventDefault();
 
     if (!hasPermission) {
@@ -149,16 +160,19 @@ export default function App() {
     if (isInteractingRef.current) return;
     isInteractingRef.current = true;
 
-    // Requirement: Trigger 50ms vibration
+    // Cancel any in-flight request so old responses cannot interrupt
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    requestSeqRef.current += 1;
+
     triggerHaptic(50);
     setIsListening(true);
 
-    // Cancel any previous speech playback
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
 
-    // Start audio recording
     try {
       if (mediaStreamRef.current) {
         const audioTracks = mediaStreamRef.current.getAudioTracks();
@@ -182,25 +196,24 @@ export default function App() {
     }
   };
 
-  // Stop Interaction (Release Screen)
   const handleTouchEnd = async (e) => {
     if (e && e.cancelable) e.preventDefault();
 
     if (!isInteractingRef.current) return;
     isInteractingRef.current = false;
 
-    // Requirement: Trigger double vibration [50, 50, 50]
+    const currentRequestId = requestSeqRef.current;
     triggerHaptic([50, 50, 50]);
     setIsListening(false);
     setIsAnalyzing(true);
 
-    // Stop MediaRecorder and grab audio Blob
-    let audioBlob = null;
+    let rawAudioBlob = null;
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       try {
         await new Promise((resolve) => {
           mediaRecorderRef.current.onstop = () => {
-            audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+            const mimeType = mediaRecorderRef.current.mimeType || 'audio/webm';
+            rawAudioBlob = new Blob(audioChunksRef.current, { type: mimeType });
             resolve();
           };
           mediaRecorderRef.current.stop();
@@ -210,81 +223,141 @@ export default function App() {
       }
     }
 
-    if (!audioBlob || audioBlob.size === 0) {
-      audioBlob = new Blob([new Uint8Array([0, 1, 2, 3])], { type: 'audio/webm' });
+    if (currentRequestId !== requestSeqRef.current) return;
+
+    const base64Image = captureFrame();
+    if (!base64Image) {
+      const msg = CLIENT_ERROR_SPEECH[preferredLang];
+      setAssistantResponse({
+        speech: msg,
+        status: "error",
+        language: preferredLang,
+        transcript: "",
+        demoMode: false
+      });
+      speakText(msg, preferredLang);
+      setIsAnalyzing(false);
+      return;
     }
 
-    // Requirement: Grab single Base64 image frame from camera
-    const base64Image = captureFrame();
+    let wavBlob = null;
+    if (rawAudioBlob && rawAudioBlob.size > 0) {
+      try {
+        wavBlob = await convertBlobTo16kHzWav(rawAudioBlob);
+      } catch (wavErr) {
+        console.warn("Could not convert audio to 16 kHz WAV:", wavErr);
+      }
+    }
 
-    // Prepare FormData
+    if (!wavBlob || wavBlob.size === 0) {
+      const msg = CLIENT_UNCLEAR_SPEECH[preferredLang];
+      setAssistantResponse({
+        speech: msg,
+        status: "unclear",
+        language: preferredLang,
+        transcript: "",
+        demoMode: false
+      });
+      speakText(msg, preferredLang);
+      setIsAnalyzing(false);
+      return;
+    }
+
     const formData = new FormData();
-    formData.append('audio', audioBlob, 'user_audio.webm');
+    formData.append('audio', wavBlob, 'user_audio.wav');
     formData.append('image', base64Image);
+    formData.append('preferred_language', preferredLang);
 
-    // POST to backend (/api/process)
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
       let response = null;
       try {
         response = await fetch('/api/process', {
           method: 'POST',
           body: formData,
+          signal: controller.signal,
         });
       } catch (directErr) {
-        // Fallback to direct absolute URL if proxy is unavailable
+        if (directErr.name === 'AbortError') return;
         response = await fetch('http://localhost:8000/api/process', {
           method: 'POST',
           body: formData,
+          signal: controller.signal,
         });
       }
+
+      if (currentRequestId !== requestSeqRef.current) return;
 
       if (!response.ok) {
         throw new Error(`Server returned HTTP ${response.status}`);
       }
 
       const data = await response.json();
-      console.log("Drishti API response:", data);
+      if (currentRequestId !== requestSeqRef.current) return;
+
+      const isError = Boolean(data.error);
+      const isWarning = Boolean(data.warning);
+      const audioUnderstood = data.audio_understood !== false;
+      const respLang = data.language === 'hi' ? 'hi' : 'en';
+
+      let nextStatus = "described";
+      if (isError) {
+        nextStatus = "error";
+      } else if (!audioUnderstood) {
+        nextStatus = "unclear";
+      } else if (isWarning) {
+        nextStatus = "warning";
+      }
+
+      const speechOutput = data.speech || CLIENT_ERROR_SPEECH[preferredLang];
 
       setAssistantResponse({
-        speech: data.speech || "Path is clear ahead.",
-        warning: Boolean(data.warning),
-        transcript: data.transcript || ""
+        speech: speechOutput,
+        status: nextStatus,
+        language: respLang,
+        transcript: data.transcript || "",
+        demoMode: Boolean(data.demo_mode)
       });
 
-      // Requirement: Speak response via speechSynthesis
-      speakText(data.speech || "Path is clear ahead.");
+      speakText(speechOutput, respLang);
 
-      // Requirement: If warning is true, aggressive vibration
-      if (data.warning === true) {
+      if (!isError && audioUnderstood && isWarning) {
         triggerHaptic([200, 100, 200]);
       }
 
     } catch (apiErr) {
-      console.error("API error during processing:", apiErr);
-      const fallbackMsg = "Could not connect to Drishti service. Please verify your connection.";
+      if (apiErr.name === 'AbortError' || currentRequestId !== requestSeqRef.current) {
+        return;
+      }
+      const errorMsg = CLIENT_ERROR_SPEECH[preferredLang];
       setAssistantResponse({
-        speech: fallbackMsg,
-        warning: false,
-        transcript: "Drishti, what is in front of me?"
+        speech: errorMsg,
+        status: "error",
+        language: preferredLang,
+        transcript: "",
+        demoMode: false
       });
-      speakText(fallbackMsg);
+      speakText(errorMsg, preferredLang);
     } finally {
-      setIsAnalyzing(false);
+      if (currentRequestId === requestSeqRef.current) {
+        setIsAnalyzing(false);
+      }
     }
   };
 
   return (
-    <div 
+    <div
       className="drishti-viewport"
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
       onMouseDown={handleTouchStart}
       onMouseUp={handleTouchEnd}
       role="button"
-      aria-label="Drishti Tactile Navigator"
+      aria-label="Drishti Tactile Scene Assistant"
       tabIndex={0}
     >
-      {/* Hidden Native Elements for Stream Capture */}
       <video
         ref={videoRef}
         playsInline
@@ -297,22 +370,34 @@ export default function App() {
         className="hidden-stream-element"
       />
 
-      {/* Top Header Bar for Sighted Judges & Status */}
+      {/* Top Header Bar */}
       <header className="top-bar" onClick={(e) => e.stopPropagation()}>
         <div className="brand-section">
           <span className="brand-title">DRISHTI</span>
-          <span className="brand-subtitle">AI Sight Companion</span>
+          <span className="brand-subtitle">Scene Assistant</span>
+          {assistantResponse.demoMode && (
+            <span className="demo-badge">Demo Mode</span>
+          )}
         </div>
-        
+
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <button 
+          <button
+            type="button"
+            className="solid-btn"
+            onClick={() => setPreferredLang(prev => prev === 'en' ? 'hi' : 'en')}
+            title="Switch error language (English / Hindi)"
+          >
+            <span>{preferredLang === 'en' ? 'EN' : 'हिन्दी'}</span>
+          </button>
+
+          <button
             type="button"
             className="solid-btn"
             onClick={() => setShowPreview(!showPreview)}
             title="Toggle Live Camera View"
           >
             {showPreview ? <Eye size={14} /> : <Camera size={14} />}
-            <span>{showPreview ? "Hide Lens" : "Lens Preview"}</span>
+            <span>{showPreview ? "Hide Lens" : "Lens"}</span>
           </button>
 
           <div className="status-indicator">
@@ -324,7 +409,6 @@ export default function App() {
 
       {/* Center Tactile Screen Area */}
       <main className="touch-canvas-area">
-        {/* Requirement: Show simple white text "Listening..." ONLY when active */}
         {isListening ? (
           <div className="center-prompt-container">
             <div className="center-listening-text">Listening...</div>
@@ -341,8 +425,8 @@ export default function App() {
             <div className="tactile-pad-ring">
               <RefreshCw size={44} color="#94a3b8" className="spin-icon" />
             </div>
-            <div className="center-idle-title">Analyzing surroundings...</div>
-            <div className="center-idle-subtitle">Extracting visual hazards and spoken guidance</div>
+            <div className="center-idle-title">Analyzing scene...</div>
+            <div className="center-idle-subtitle">Sending audio & photo to Gemini</div>
           </div>
         ) : (
           <div className="center-prompt-container">
@@ -351,13 +435,13 @@ export default function App() {
             </div>
             <div className="center-idle-title">Press and hold anywhere</div>
             <div className="center-idle-subtitle">
-              Hold the screen, ask your question, and release to see and hear.
+              Speak in Hindi or English, then release to hear a scene description.
             </div>
           </div>
         )}
       </main>
 
-      {/* Camera Live Preview Drawer (Collapsible for Hackathon Judges) */}
+      {/* Camera Live Preview Drawer */}
       {showPreview && (
         <div className="preview-drawer" onClick={(e) => e.stopPropagation()}>
           <video
@@ -374,24 +458,43 @@ export default function App() {
         </div>
       )}
 
-      {/* Spoken Response & Haptic Status Footer */}
+      {/* Spoken Response & Status Footer */}
       <footer className="bottom-feedback-panel" onClick={(e) => e.stopPropagation()}>
-        {assistantResponse.warning ? (
+        {assistantResponse.status === "warning" && (
           <div className="warning-banner" role="alert">
             <AlertTriangle size={18} />
-            <span>CAUTION: Potential obstacle ahead. Proceed carefully.</span>
+            <span>CAUTION: Potential obstacle or hazard visible. Use your mobility aid.</span>
           </div>
-        ) : (
-          <div className="safe-banner">
-            <CheckCircle2 size={18} />
-            <span>CLEAR: No immediate hazards detected in direct path.</span>
+        )}
+        {assistantResponse.status === "described" && (
+          <div className="neutral-banner">
+            <Info size={18} />
+            <span>SCENE DESCRIBED: No specific hazard flagged. Always use your white cane.</span>
+          </div>
+        )}
+        {assistantResponse.status === "unclear" && (
+          <div className="warning-banner" role="status">
+            <AlertTriangle size={18} />
+            <span>AUDIO UNCLEAR: Could not hear clearly. Hold and speak again.</span>
+          </div>
+        )}
+        {assistantResponse.status === "error" && (
+          <div className="error-banner" role="alert">
+            <XCircle size={18} />
+            <span>UNAVAILABLE: Could not process this right now.</span>
+          </div>
+        )}
+        {assistantResponse.status === "idle" && (
+          <div className="neutral-banner">
+            <Info size={18} />
+            <span>READY: Hold anywhere on the screen and ask about what is in front of you.</span>
           </div>
         )}
 
         <div className="response-card">
           {assistantResponse.transcript && (
             <div className="transcript-label">
-              Heard: "{assistantResponse.transcript}"
+              Heard ({assistantResponse.language.toUpperCase()}): "{assistantResponse.transcript}"
             </div>
           )}
           <div className="response-speech-text">
@@ -400,22 +503,22 @@ export default function App() {
         </div>
 
         <div className="action-row">
-          <button 
-            type="button" 
+          <button
+            type="button"
             className="solid-btn"
-            onClick={() => speakText(assistantResponse.speech)}
+            onClick={() => speakText(assistantResponse.speech, assistantResponse.language)}
           >
             <Volume2 size={15} />
             <span>Replay Voice</span>
           </button>
 
-          <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
-            Wispr Flow + Gemini 1.5 Flash
+          <span style={{ fontSize: '0.7rem', color: '#64748b', textAlign: 'right' }}>
+            Audio & photos sent to Google Gemini • Not a mobility aid replacement
           </span>
         </div>
       </footer>
 
-      {/* Camera / Mic Permission Modal if Access Missing */}
+      {/* Camera / Mic Permission Modal */}
       {!hasPermission && (
         <div className="permission-modal-overlay" onClick={(e) => e.stopPropagation()}>
           <div className="permission-card">
@@ -424,12 +527,12 @@ export default function App() {
             </div>
             <h3>Enable Drishti Sensors</h3>
             <p>
-              {permissionError || 
-                "Drishti requires camera access to analyze obstacles and microphone access to hear your navigation instructions."
+              {permissionError ||
+                "Drishti needs camera and microphone access. Audio and photos are sent to Google Gemini for scene description."
               }
             </p>
-            <button 
-              type="button" 
+            <button
+              type="button"
               className="permission-btn"
               onClick={initPermissionsAndMedia}
             >
