@@ -22,6 +22,13 @@ const CLIENT_UNCLEAR_SPEECH = {
   hi: "मुझे आपकी आवाज़ साफ़ नहीं सुनाई दी। कृपया फिर से बोलें।",
 };
 
+const SHORT_PRESS_SPEECH = {
+  en: "Hold the screen while you speak, then release.",
+  hi: "बोलते समय स्क्रीन को दबाकर रखें, फिर छोड़ें।",
+};
+
+const MIN_HOLD_DURATION_MS = 250;
+
 export default function App() {
   const [isListening, setIsListening] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -29,6 +36,7 @@ export default function App() {
   const [permissionError, setPermissionError] = useState(null);
   const [showPreview, setShowPreview] = useState(false);
   const [preferredLang, setPreferredLang] = useState('en');
+  const [tapMode, setTapMode] = useState(false);
 
   const [assistantResponse, setAssistantResponse] = useState({
     speech: "Welcome to Drishti. Press and hold anywhere on the screen, speak your question, then release.",
@@ -44,6 +52,8 @@ export default function App() {
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
   const isInteractingRef = useRef(false);
+  const activePointerIdRef = useRef(null);
+  const pressStartTimeRef = useRef(0);
   const requestSeqRef = useRef(0);
   const abortControllerRef = useRef(null);
 
@@ -149,18 +159,15 @@ export default function App() {
     return canvas.toDataURL('image/jpeg', 0.85);
   };
 
-  const handleTouchStart = (e) => {
-    if (e.cancelable) e.preventDefault();
-
+  const startCapture = () => {
     if (!hasPermission) {
       initPermissionsAndMedia();
       return;
     }
-
     if (isInteractingRef.current) return;
     isInteractingRef.current = true;
+    pressStartTimeRef.current = Date.now();
 
-    // Cancel any in-flight request so old responses cannot interrupt
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
@@ -196,15 +203,48 @@ export default function App() {
     }
   };
 
-  const handleTouchEnd = async (e) => {
-    if (e && e.cancelable) e.preventDefault();
-
+  const cancelCapture = () => {
     if (!isInteractingRef.current) return;
     isInteractingRef.current = false;
+    activePointerIdRef.current = null;
+    setIsListening(false);
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.onstop = null;
+        mediaRecorderRef.current.stop();
+      } catch (_) {}
+    }
+  };
 
+  const stopAndProcessCapture = async () => {
+    if (!isInteractingRef.current) return;
+    isInteractingRef.current = false;
+    activePointerIdRef.current = null;
+
+    const heldDuration = Date.now() - pressStartTimeRef.current;
     const currentRequestId = requestSeqRef.current;
     triggerHaptic([50, 50, 50]);
     setIsListening(false);
+
+    if (!tapMode && heldDuration < MIN_HOLD_DURATION_MS) {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.onstop = null;
+          mediaRecorderRef.current.stop();
+        } catch (_) {}
+      }
+      const msg = SHORT_PRESS_SPEECH[preferredLang];
+      setAssistantResponse({
+        speech: msg,
+        status: "unclear",
+        language: preferredLang,
+        transcript: "",
+        demoMode: false
+      });
+      speakText(msg, preferredLang);
+      return;
+    }
+
     setIsAnalyzing(true);
 
     let rawAudioBlob = null;
@@ -347,15 +387,65 @@ export default function App() {
     }
   };
 
+  const handlePointerDown = (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    if (e.cancelable) e.preventDefault();
+
+    if (tapMode) {
+      if (isInteractingRef.current) {
+        stopAndProcessCapture();
+      } else {
+        startCapture();
+      }
+      return;
+    }
+
+    if (activePointerIdRef.current !== null) return;
+    activePointerIdRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch (_) {}
+    startCapture();
+  };
+
+  const handlePointerUp = (e) => {
+    if (tapMode) return;
+    if (activePointerIdRef.current !== e.pointerId) return;
+    if (e.cancelable) e.preventDefault();
+    stopAndProcessCapture();
+  };
+
+  const handlePointerCancel = (e) => {
+    if (tapMode) return;
+    if (activePointerIdRef.current !== e.pointerId) return;
+    cancelCapture();
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (isInteractingRef.current) {
+        stopAndProcessCapture();
+      } else {
+        startCapture();
+      }
+    }
+  };
+
   return (
     <div
       className="drishti-viewport"
-      onTouchStart={handleTouchStart}
-      onTouchEnd={handleTouchEnd}
-      onMouseDown={handleTouchStart}
-      onMouseUp={handleTouchEnd}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onKeyDown={handleKeyDown}
       role="button"
-      aria-label="Drishti Tactile Scene Assistant"
+      aria-label={
+        tapMode
+          ? "Drishti Scene Assistant. Tap or press Enter to start or stop recording."
+          : "Drishti Scene Assistant. Hold screen to speak, release to capture, or press Enter to toggle."
+      }
+      aria-pressed={isListening}
       tabIndex={0}
     >
       <video
@@ -370,8 +460,21 @@ export default function App() {
         className="hidden-stream-element"
       />
 
+      {/* Screen-reader live region */}
+      <div className="sr-only" aria-live="polite" role="status">
+        {isListening
+          ? "Listening"
+          : isAnalyzing
+            ? "Analyzing scene"
+            : assistantResponse.speech}
+      </div>
+
       {/* Top Header Bar */}
-      <header className="top-bar" onClick={(e) => e.stopPropagation()}>
+      <header
+        className="top-bar"
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+      >
         <div className="brand-section">
           <span className="brand-title">DRISHTI</span>
           <span className="brand-subtitle">Scene Assistant</span>
@@ -381,6 +484,18 @@ export default function App() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <button
+            type="button"
+            className="solid-btn"
+            onClick={() => {
+              cancelCapture();
+              setTapMode(prev => !prev);
+            }}
+            title="Switch between Hold-to-Talk and Tap-to-Toggle mode"
+          >
+            <span>{tapMode ? 'Tap Mode' : 'Hold Mode'}</span>
+          </button>
+
           <button
             type="button"
             className="solid-btn"
@@ -423,7 +538,7 @@ export default function App() {
         ) : isAnalyzing ? (
           <div className="center-prompt-container">
             <div className="tactile-pad-ring">
-              <RefreshCw size={44} color="#94a3b8" className="spin-icon" />
+              <RefreshCw size={44} color="#94a3b8" />
             </div>
             <div className="center-idle-title">Analyzing scene...</div>
             <div className="center-idle-subtitle">Sending audio & photo to Gemini</div>
@@ -433,9 +548,13 @@ export default function App() {
             <div className="tactile-pad-ring">
               <Mic size={44} color="#f8fafc" />
             </div>
-            <div className="center-idle-title">Press and hold anywhere</div>
+            <div className="center-idle-title">
+              {tapMode ? "Tap anywhere to start" : "Press and hold anywhere"}
+            </div>
             <div className="center-idle-subtitle">
-              Speak in Hindi or English, then release to hear a scene description.
+              {tapMode
+                ? "Speak in Hindi or English, then tap again to analyze."
+                : "Speak in Hindi or English, then release to hear a scene description."}
             </div>
           </div>
         )}
@@ -443,7 +562,11 @@ export default function App() {
 
       {/* Camera Live Preview Drawer */}
       {showPreview && (
-        <div className="preview-drawer" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="preview-drawer"
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+        >
           <video
             ref={(el) => {
               if (el && mediaStreamRef.current) {
@@ -459,7 +582,11 @@ export default function App() {
       )}
 
       {/* Spoken Response & Status Footer */}
-      <footer className="bottom-feedback-panel" onClick={(e) => e.stopPropagation()}>
+      <footer
+        className="bottom-feedback-panel"
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+      >
         {assistantResponse.status === "warning" && (
           <div className="warning-banner" role="alert">
             <AlertTriangle size={18} />
@@ -475,7 +602,7 @@ export default function App() {
         {assistantResponse.status === "unclear" && (
           <div className="warning-banner" role="status">
             <AlertTriangle size={18} />
-            <span>AUDIO UNCLEAR: Could not hear clearly. Hold and speak again.</span>
+            <span>AUDIO UNCLEAR: Could not hear clearly. Try again.</span>
           </div>
         )}
         {assistantResponse.status === "error" && (
@@ -520,7 +647,11 @@ export default function App() {
 
       {/* Camera / Mic Permission Modal */}
       {!hasPermission && (
-        <div className="permission-modal-overlay" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="permission-modal-overlay"
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+        >
           <div className="permission-card">
             <div style={{ margin: '0 auto', color: '#38bdf8' }}>
               <ShieldAlert size={40} />
