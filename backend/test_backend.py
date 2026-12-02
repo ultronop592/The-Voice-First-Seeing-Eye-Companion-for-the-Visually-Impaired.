@@ -154,6 +154,33 @@ def test_timeout():
     print("✓ Timeout handling PASSED")
 
 
+def test_invalid_audio_rejected():
+    resp = client.post(
+        "/api/process",
+        data={"image": _make_test_image_b64(), "preferred_language": "en"},
+        files={"audio": ("bad.txt", io.BytesIO(b"not-a-wav"), "text/plain")},
+    )
+    assert resp.status_code == 400
+    print("✓ Invalid audio rejection PASSED")
+
+
+def test_rate_limit_enforced():
+    main._rate_limit_buckets.clear()
+    with patch.object(main, "RATE_LIMIT_RPM", 2), \
+         patch.object(main, "GEMINI_API_KEY", ""), \
+         patch.object(main, "genai_client", None), \
+         patch.object(main, "DEMO_MODE", False):
+        r1 = _post_sample("en")
+        r2 = _post_sample("en")
+        r3 = _post_sample("en")
+
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert r3.status_code == 429
+    main._rate_limit_buckets.clear()
+    print("✓ Rate limiting (429) PASSED")
+
+
 if __name__ == "__main__":
     print("Running Drishti backend tests...")
     test_health()
@@ -162,4 +189,6 @@ if __name__ == "__main__":
     test_unclear_audio()
     test_invalid_json()
     test_timeout()
-    print("All 6 backend tests PASSED!")
+    test_invalid_audio_rejected()
+    test_rate_limit_enforced()
+    print("All 8 backend tests PASSED!")
