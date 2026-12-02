@@ -1,11 +1,13 @@
 import os
 import io
+import time
 import asyncio
 import base64
 import logging
+from collections import defaultdict, deque
 from typing import Literal
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -29,9 +31,15 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 GEMINI_TIMEOUT_SECONDS = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "20"))
 DEMO_MODE = os.getenv("DEMO_MODE", "false").strip().lower() == "true"
+ALLOWED_ORIGINS_RAW = os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").strip()
+ALLOWED_ORIGINS = [o.strip() for o in ALLOWED_ORIGINS_RAW.split(",") if o.strip()] or ["http://localhost:5173"]
+RATE_LIMIT_RPM = int(os.getenv("RATE_LIMIT_RPM", "30"))
 
 MAX_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
+
+# In-memory sliding window rate limiter per client IP
+_rate_limit_buckets: dict[str, deque[float]] = defaultdict(deque)
 
 ERROR_SPEECH = {
     "en": "I can't process this right now.",
@@ -62,10 +70,10 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Accept"],
 )
 
 
@@ -262,8 +270,28 @@ def health_check():
     }
 
 
+def check_rate_limit(client_ip: str) -> None:
+    """
+    Enforces a per-IP sliding-window rate limit (requests per 60 seconds).
+    """
+    if RATE_LIMIT_RPM <= 0:
+        return
+    now = time.monotonic()
+    bucket = _rate_limit_buckets[client_ip]
+    cutoff = now - 60.0
+    while bucket and bucket[0] < cutoff:
+        bucket.popleft()
+    if len(bucket) >= RATE_LIMIT_RPM:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded. Please wait a moment and try again.",
+        )
+    bucket.append(now)
+
+
 @app.post("/api/process", response_model=DrishtiResponse)
 async def process_scene(
+    request: Request,
     audio: UploadFile = File(..., description="16 kHz WAV audio recording of the user's question"),
     image: str = Form(..., description="Base64 encoded snapshot from the camera"),
     preferred_language: str = Form("en", description="Preferred error language: 'en' or 'hi'"),
@@ -273,6 +301,8 @@ async def process_scene(
     Receives 16 kHz WAV audio + Base64 JPEG photo, sends both to Gemini in one request,
     and returns validated structured JSON.
     """
+    client_ip = request.client.host if request.client else "unknown"
+    check_rate_limit(client_ip)
     pref_lang = normalize_language(preferred_language)
 
     try:
