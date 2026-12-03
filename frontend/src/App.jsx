@@ -37,6 +37,9 @@ export default function App() {
   const [showPreview, setShowPreview] = useState(false);
   const [preferredLang, setPreferredLang] = useState('en');
   const [tapMode, setTapMode] = useState(false);
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
 
   const [assistantResponse, setAssistantResponse] = useState({
     speech: "Welcome to Drishti. Press and hold anywhere on the screen, speak your question, then release.",
@@ -132,7 +135,13 @@ export default function App() {
 
   useEffect(() => {
     initPermissionsAndMedia();
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
     return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
@@ -516,14 +525,16 @@ export default function App() {
           </button>
 
           <div className="status-indicator">
-            <span className={`status-dot ${isListening ? 'active' : ''}`} />
-            <span>{isListening ? "Listening" : isAnalyzing ? "Analyzing" : "Online"}</span>
+            <span className={`status-dot ${isListening ? 'active' : !isOnline ? 'offline' : ''}`} />
+            <span>
+              {!isOnline ? "Offline" : isListening ? "Listening" : isAnalyzing ? "Analyzing" : "Online"}
+            </span>
           </div>
         </div>
       </header>
 
       {/* Center Tactile Screen Area */}
-      <main className="touch-canvas-area">
+      <main className="touch-canvas-area" aria-busy={isAnalyzing}>
         {isListening ? (
           <div className="center-prompt-container">
             <div className="center-listening-text">Listening...</div>
@@ -633,6 +644,7 @@ export default function App() {
           <button
             type="button"
             className="solid-btn"
+            disabled={isAnalyzing}
             onClick={() => speakText(assistantResponse.speech, assistantResponse.language)}
           >
             <Volume2 size={15} />
