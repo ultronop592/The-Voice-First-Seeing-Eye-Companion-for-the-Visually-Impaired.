@@ -115,6 +115,10 @@ html, body {
   background-color: #ef4444;
 }
 
+.status-dot.offline {
+  background-color: #f59e0b;
+}
+
 /* Full Screen Interactive Touch Zone */
 .touch-canvas-area {
   flex: 1;
@@ -319,6 +323,11 @@ html, body {
 
 .solid-btn:active {
   background: #334155;
+}
+
+.solid-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .solid-btn:focus-visible,
