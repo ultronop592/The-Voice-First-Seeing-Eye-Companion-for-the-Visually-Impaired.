@@ -245,9 +245,13 @@ cd frontend
 npm run build
 ```
 
+Continuous Integration is configured in `.github/workflows/ci.yml` to run backend unit tests, the frontend production build, and `docker compose config --quiet` on every push and pull request to `main`.
+
 ---
 
 ## Accessibility and Safety Design
+
+- **Security and Observability Headers:** FastAPI attaches `X-Request-ID`, `X-Process-Time-Ms`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer` on responses without logging secrets, audio, or images. Nginx serves compressed static assets with immutable asset caching and `no-store` on `/api/`.
 
 - **Unified Pointer and Keyboard Input:** Uses Pointer Events (`onPointerDown`, `onPointerUp`, `onPointerCancel`) with pointer capture to prevent duplicate triggers and cleanly cancel interrupted touches. Supports `Enter` / `Space` keyboard activation and a **Tap Mode / Hold Mode** toggle for TalkBack and VoiceOver users.
 - **Short-Press Protection:** Releases under 250 ms in Hold Mode prompt the user to hold while speaking rather than submitting empty audio.
