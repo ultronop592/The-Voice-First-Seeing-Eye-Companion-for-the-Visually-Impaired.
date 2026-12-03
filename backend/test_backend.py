@@ -181,6 +181,23 @@ def test_rate_limit_enforced():
     print("✓ Rate limiting (429) PASSED")
 
 
+def test_security_headers_and_invalid_image():
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+    assert resp.headers.get("X-Frame-Options") == "DENY"
+    assert resp.headers.get("X-Request-ID")
+    assert resp.headers.get("X-Process-Time-Ms")
+
+    bad_img_resp = client.post(
+        "/api/process",
+        data={"image": "not-valid-base64-image", "preferred_language": "en"},
+        files={"audio": ("test.wav", io.BytesIO(SAMPLE_WAV), "audio/wav")},
+    )
+    assert bad_img_resp.status_code == 400
+    print("✓ Security headers and invalid image rejection PASSED")
+
+
 if __name__ == "__main__":
     print("Running Drishti backend tests...")
     test_health()
@@ -191,4 +208,5 @@ if __name__ == "__main__":
     test_timeout()
     test_invalid_audio_rejected()
     test_rate_limit_enforced()
-    print("All 8 backend tests PASSED!")
+    test_security_headers_and_invalid_image()
+    print("All 9 backend tests PASSED!")
